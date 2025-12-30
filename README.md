@@ -12,8 +12,11 @@ A implementação principal está em `pdf_report.py`.
 Instale as dependências (exemplo):
 
 ```bash
-pip install fpdf altair vl-convert-python pandas streamlit
+pip install fpdf2 altair vl-convert-python pandas streamlit
 ```
+
+Observação:
+- O import usado pela lib é `from fpdf import FPDF` (pacote **fpdf2**).
 
 ---
 
@@ -454,10 +457,227 @@ Para gráficos legíveis no PDF:
 
 ---
 
+## Personalização (cores e financeiro)
+
+### Texto com cor
+
+Você pode escolher a cor do texto em `heading(...)` e `paragraph(...)` (RGB ou HEX):
+
+```python
+from pdf_report import ReportBuilder
+
+report = ReportBuilder()
+report.heading("Resumo", level=2, text_color="#0D47A1")
+report.paragraph("Alerta: risco elevado", text_color=(183, 28, 28))
+```
+
+Com `items`:
+
+```python
+items = [
+  {"kind": "heading", "text": "Resumo", "level": 2, "text_color": "#0D47A1"},
+  {"kind": "paragraph", "text": "Alerta: risco elevado", "text_color": (183, 28, 28)},
+]
+```
+
+### Texto em negrito
+
+Você pode controlar negrito em títulos e parágrafos:
+
+```python
+from pdf_report import ReportBuilder
+
+report = ReportBuilder()
+report.heading("Destaque", level=2, bold=True)
+report.paragraph("Este parágrafo está em negrito.", bold=True)
+```
+
+Com `items`:
+
+```python
+items = [
+  {"kind": "heading", "text": "Destaque", "level": 2, "bold": True},
+  {"kind": "paragraph", "text": "Este parágrafo está em negrito.", "bold": True},
+]
+```
+
+### Tabelas: formatação BRL + cor por sinal
+
+Para casos comuns do mercado financeiro (variação/resultado), a tabela aceita:
+- `value_formatters`: formata o texto de cada célula por coluna
+- `value_text_colors` (ou `cell_text_color`): define cor por valor
+
+Exemplo: coluna em reais + lucro (negativo vermelho, positivo verde, zero amarelo):
+
+```python
+import pandas as pd
+from pdf_report import ReportBuilder, format_brl, sign_text_color
+
+df = pd.DataFrame({
+    "ativo": ["PETR4", "VALE3", "ITUB4"],
+    "pnl": [1200.50, -350.20, 0.0],
+})
+
+report = ReportBuilder()
+report.table(
+    df,
+    w=report.content_w,
+    value_formatters={"pnl": lambda v: format_brl(v)},
+    value_text_colors={"pnl": lambda v: sign_text_color(v)},
+)
+```
+
+#### Auto-fit de colunas (sem `col_widths`)
+
+Se você **não passar** `col_widths`, a tabela tenta ajustar as larguras automaticamente:
+
+- Mede o header + conteúdo (scan de até ~200 linhas)
+- Considera `value_formatters` (ou seja: se você formata como BRL, a largura considera o texto formatado)
+- Respeita uma largura mínima por coluna (para não colapsar)
+- Depois normaliza para caber em `w` (`report.content_w` se `w` não for passado)
+
+Na prática:
+
+```python
+report.table(df, w=report.content_w, value_formatters={"pnl": lambda v: format_brl(v)})
+```
+
+Se ainda ficar apertado, as duas soluções mais diretas são:
+- aumentar `w` (se você tiver espaço) ou
+- passar `col_widths` manualmente (quando você quer controle total).
+
+#### Indicador colorido sem criar coluna de texto
+
+Um padrão útil é manter a coluna “indicador” com o mesmo número do `pnl` (assim a cor por sinal funciona),
+e só transformar em ▲▼◆ via `value_formatters`:
+
+```python
+import pandas as pd
+from pdf_report import ReportBuilder, sign_arrow, sign_text_color
+
+df = pd.DataFrame({
+  "ativo": ["PETR4", "VALE3", "ITUB4"],
+  "pnl": [1200.50, -350.20, 0.0],
+})
+
+df["dir"] = df["pnl"]  # mantém numérico; a formatação vira a seta
+
+report = ReportBuilder()
+report.table(
+  df,
+  w=report.content_w,
+  value_formatters={"dir": lambda v: sign_arrow(v)},
+  value_text_colors={"dir": lambda v: sign_text_color(v)},
+)
+```
+
+Com `items`:
+
+```python
+items = [
+  {
+    "kind": "table",
+    "df": df,
+    "w": 186,
+    "value_formatters": {"pnl": lambda v: format_brl(v)},
+    "value_text_colors": {"pnl": lambda v: sign_text_color(v)},
+  }
+]
+```
+
+### Setas de subida/queda (variação)
+
+Você pode montar uma coluna “indicador” e usar setas simples:
+
+```python
+from pdf_report import sign_arrow
+
+df["dir"] = df["pnl"].map(lambda v: sign_arrow(v))  # padrão: ▲ / ▼ / ◆ (requer fonte Unicode para ficar bonito)
+```
+
+### `format_change`: seta + valor formatado (BRL / % / número)
+
+Se você quiser imprimir **a seta junto com o valor** (ex.: "▲ R$ 1.234,56"), use `format_change`:
+
+```python
+import pandas as pd
+from pdf_report import ReportBuilder, format_change, sign_text_color
+
+df = pd.DataFrame({
+  "ativo": ["PETR4", "VALE3", "ITUB4"],
+  "pnl": [1200.50, -350.20, 0.0],
+  "ret_%": [0.92, -0.31, 0.0],
+})
+
+report = ReportBuilder()
+report.table(
+  df,
+  w=report.content_w,
+  value_formatters={
+    "pnl": lambda v: format_change(v, kind="brl", symbol_position="prefix"),
+    "ret_%": lambda v: format_change(v, kind="pct", decimals=2, symbol_position="prefix"),
+  },
+  value_text_colors={
+    "pnl": lambda v: sign_text_color(v),
+    "ret_%": lambda v: sign_text_color(v),
+  },
+)
+```
+
+Dica: se você preferir a seta depois do valor, use `symbol_position="suffix"`.
+
 ## Unicode (caracteres especiais)
 
 As fontes padrão do FPDF (ex.: Helvetica) não suportam Unicode completo.
 A lib normaliza textos automaticamente (substitui “—”, aspas curvas, etc.) para evitar erro.
+
+### Quando usar
+
+Use fonte Unicode (TTF) quando você quiser caracteres como:
+- ▲ ▼ ◆ (indicadores)
+- bullets mais ricos
+- símbolos que não existem em Latin-1
+
+Se você não configurar uma fonte TTF, esses caracteres podem aparecer como `?`.
+
+### Como habilitar (Windows)
+
+No Windows, você pode apontar direto para uma fonte em `C:\\Windows\\Fonts`.
+Exemplos comuns (podem variar por máquina):
+
+```python
+from pdf_report import ReportBuilder
+
+report = ReportBuilder(
+  unicode_font_path=r"C:\\Windows\\Fonts\\seguisym.ttf",
+  unicode_font_family="SegoeUISymbol",
+)
+```
+
+Outra opção que costuma existir:
+
+```python
+report = ReportBuilder(
+  unicode_font_path=r"C:\\Windows\\Fonts\\segoeui.ttf",
+  unicode_font_family="SegoeUI",
+)
+```
+
+Importante:
+- Ao passar `unicode_font_path=...`, a lib passa a usar essa família por padrão em `heading`, `paragraph`, `table` e templates.
+- Se a fonte escolhida não tiver o glifo (ex.: ▲), ele ainda pode virar `?` — nesse caso, tente outra TTF.
+
+### Garantia de compatibilidade
+
+- Sem Unicode TTF: a lib converte alguns caracteres para ASCII automaticamente.
+- Com Unicode TTF: a lib preserva Unicode (mantendo apenas normalizações “seguras”, como travessões e aspas curvas).
+
+### Troubleshooting rápido
+
+- Seta (▲▼◆) aparece como `?`: configure `unicode_font_path` com uma TTF que tenha esses glifos (ex.: `seguisym.ttf`).
+- Erro `FPDFUnicodeEncodingException`: você está usando fonte core (Latin-1) com caracteres fora do conjunto; use `unicode_font_path`.
+- Colunas da tabela “espremidas”: passe `w=report.content_w`, remova `col_widths` para auto-fit, reduza `font_size` ou defina `col_widths` manualmente.
+- Quer evitar Unicode de propósito: use `sign_arrow(..., up="^", down="v", flat="-")`.
 
 ---
 

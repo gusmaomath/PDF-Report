@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from io import BytesIO
-from typing import Any, Callable, Iterable, Literal, Sequence, TypedDict
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence, TypedDict
 
 import altair as alt
 import pandas as pd
@@ -73,7 +73,7 @@ def make_simple_page_template(
         footer_line_y = report.page_h - report.margin_bottom + 2
 
         def text_right(xr: float, y: float, text: str) -> None:
-            safe = _safe_text(text)
+            safe = report.safe_text(text)
             w = pdf.get_string_width(safe)
             pdf.text(xr - w, y, safe)
 
@@ -85,21 +85,21 @@ def make_simple_page_template(
             pdf.rect(inset, inset, report.page_w - (2 * inset), report.page_h - (2 * inset))
 
         # Header (esquerda)
-        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_font(report.font_family, "B", 11)
         if header_left:
-            pdf.text(x_left, header_text_y, _safe_text(header_left))
+            pdf.text(x_left, header_text_y, report.safe_text(header_left))
 
         # Header (direita): página e texto (sem offsets fixos)
         page_no_text = f"Pág. {pdf.page_no()}" if show_page_number else None
         if page_no_text:
-            pdf.set_font("Helvetica", "", 9)
+            pdf.set_font(report.font_family, "", 9)
             page_no_w = pdf.get_string_width(page_no_text)
             text_right(x_right, header_text_y, page_no_text)
         else:
             page_no_w = 0.0
 
         if header_right:
-            pdf.set_font("Helvetica", "B", 11)
+            pdf.set_font(report.font_family, "B", 11)
             gap = 6.0 if page_no_w > 0 else 0.0
             text_right(x_right - page_no_w - gap, header_text_y, header_right)
 
@@ -109,9 +109,9 @@ def make_simple_page_template(
         # Footer
         pdf.set_draw_color(220, 220, 220)
         pdf.line(x_left, footer_line_y, x_right, footer_line_y)
-        pdf.set_font("Helvetica", "", 9)
+        pdf.set_font(report.font_family, "", 9)
         if footer_left:
-            pdf.text(x_left, footer_text_y, _safe_text(footer_left))
+            pdf.text(x_left, footer_text_y, report.safe_text(footer_left))
         if footer_right:
             text_right(x_right, footer_text_y, footer_right)
 
@@ -138,6 +138,152 @@ def _coerce_rgb(color: tuple[int, int, int] | str | None) -> tuple[int, int, int
     return color
 
 
+def format_brl(
+    value: object,
+    *,
+    prefix: str = "R$",
+    decimals: int = 2,
+    thousands_sep: str = ".",
+    decimal_sep: str = ",",
+    show_sign: bool = False,
+    negative_parens: bool = False,
+    na: str = "-",
+) -> str:
+    """Formata números em BRL (pt-BR) sem dependências externas.
+
+    Exemplos:
+    - 1234.5 -> "R$ 1.234,50"
+    - -10 -> "R$ -10,00" (ou "R$ (10,00)" com negative_parens=True)
+    """
+
+    if value is None:
+        return na
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except Exception:
+        return _safe_text(str(value))
+
+    sign = ""
+    if num < 0:
+        sign = "-" if not negative_parens else ""
+    elif show_sign and num > 0:
+        sign = "+"
+
+    abs_num = abs(num)
+    fmt = f"{{:,.{int(decimals)}f}}".format(abs_num)
+    # Python usa "," para milhar e "." para decimal; troca para pt-BR.
+    fmt = fmt.replace(",", "X").replace(".", decimal_sep).replace("X", thousands_sep)
+
+    if negative_parens and num < 0:
+        return f"{prefix} ({fmt})"
+    return f"{prefix} {sign}{fmt}".strip()
+
+
+def sign_arrow(
+    value: object,
+    *,
+    up: str = "▲",
+    down: str = "▼",
+    flat: str = "◆",
+    na: str = "",
+    zero_is_flat: bool = True,
+) -> str:
+    """Retorna um indicador simples de direção (útil para variações de preço).
+
+    Observação: por padrão usa símbolos Unicode (▲ ▼ ◆). Em fontes "core" do FPDF
+    (Latin-1), isso pode virar '?' — para ficar bonito, use uma fonte Unicode (TTF)
+    com `ReportBuilder(unicode_font_path=...)`. Se quiser forçar ASCII, passe
+    `up="^"`, `down="v"`, `flat="-"`.
+    """
+
+    if value is None:
+        return na
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except Exception:
+        return na
+
+    if num > 0:
+        return up
+    if num < 0:
+        return down
+    return flat if zero_is_flat else na
+
+
+def sign_text_color(
+    value: object,
+    *,
+    negative: tuple[int, int, int] | str = "#D32F2F",
+    positive: tuple[int, int, int] | str = "#2E7D32",
+    neutral: tuple[int, int, int] | str = "#F9A825",
+    na: tuple[int, int, int] | str | None = None,
+    zero_is_neutral: bool = True,
+) -> tuple[int, int, int] | None:
+    """Mapeia valor numérico para cor (negativo/vermelho, positivo/verde, neutro/amarelo)."""
+
+    if value is None:
+        return _coerce_rgb(na)
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except Exception:
+        return _coerce_rgb(na)
+
+    if num < 0:
+        return _coerce_rgb(negative)
+    if num > 0:
+        return _coerce_rgb(positive)
+    return _coerce_rgb(neutral) if zero_is_neutral else _coerce_rgb(na)
+
+
+def format_change(
+    value: object,
+    *,
+    kind: Literal["num", "pct", "brl"] = "num",
+    symbol: bool = True,
+    symbol_position: Literal["prefix", "suffix"] = "prefix",
+    up: str = "▲",
+    down: str = "▼",
+    flat: str = "◆",
+    decimals: int = 2,
+    brl_prefix: str = "R$",
+    pct_suffix: str = "%",
+    na: str = "-",
+) -> str:
+    """Formata um valor com símbolo de direção + número/percentual/BRL.
+
+    Exemplos (symbol_position="prefix"):
+    - brl: "▲ R$ 1.234,56"
+    - pct: "▼ -0,92%"
+    - num: "◆ +0,00"
+
+    Observação: se você não estiver usando uma fonte Unicode no PDF, os símbolos
+    ▲▼◆ podem virar '?'. Nesse caso use uma fonte TTF via `unicode_font_path`.
+    """
+
+    if value is None:
+        return na
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except Exception:
+        return str(value)
+
+    sym = sign_arrow(num, up=up, down=down, flat=flat, na="")
+
+    if kind == "brl":
+        txt = format_brl(num, prefix=brl_prefix)
+    elif kind == "pct":
+        txt_num = f"{num:+.{int(decimals)}f}".replace(".", ",")
+        txt = f"{txt_num}{pct_suffix}"
+    else:
+        txt = f"{num:+.{int(decimals)}f}".replace(".", ",")
+
+    if not symbol or sym == "":
+        return txt
+    if symbol_position == "suffix":
+        return f"{txt} {sym}"
+    return f"{sym} {txt}"
+
+
 def _safe_text(text: str) -> str:
     """Normaliza texto para evitar erro nas fontes padrão do FPDF (core fonts).
 
@@ -159,6 +305,16 @@ def _safe_text(text: str) -> str:
         "\u2019": "'",  # right single quote ’
         "\u2026": "...",  # ellipsis …
         "\u00a0": " ",  # NBSP
+
+        # Financeiro: mantém legibilidade em fontes core (Latin-1)
+        "▲": "^",
+        "▼": "v",
+        "◆": "-",
+
+        # Símbolos comuns no mercado financeiro (fallback ASCII para core fonts)
+        "▲": "^",
+        "▼": "v",
+        "◆": "-",
     }
 
     out = text
@@ -166,6 +322,27 @@ def _safe_text(text: str) -> str:
         out = out.replace(src, dst)
 
     return out.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def _safe_text_unicode(text: str) -> str:
+    """Normaliza texto preservando Unicode (para uso com fonte TTF Unicode)."""
+
+    replacements: dict[str, str] = {
+        "\u2014": "-",
+        "\u2013": "-",
+        "\u2212": "-",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u2026": "...",
+        "\u00a0": " ",
+    }
+
+    out = text
+    for src, dst in replacements.items():
+        out = out.replace(src, dst)
+    return out
 
 
 def make_top_bottom_bar_template(
@@ -250,20 +427,36 @@ class ReportBuilder:
         orientation: str = "P",
         unit: str = "mm",
         format: str = "A4",
+        font_family: str = "Helvetica",
+        unicode_font_path: str | None = None,
+        unicode_font_family: str = "Unicode",
         margin_left: float = 12,
         margin_right: float = 12,
         margin_top: float = 12,
         margin_bottom: float = 12,
+        default_text_color: tuple[int, int, int] | str = (0, 0, 0),
         auto_page_break: bool = False,
         page_template: Callable[["ReportBuilder"], None] | None = None,
     ) -> None:
         self.pdf = FPDF(orientation=orientation, unit=unit, format=format)
         self.pdf.set_auto_page_break(auto_page_break, margin=margin_bottom)
 
+        self._allow_unicode = bool(unicode_font_path)
+        if unicode_font_path:
+            # fpdf2: fonte TrueType com suporte a Unicode
+            self.pdf.add_font(unicode_font_family, "", unicode_font_path)
+            self.pdf.add_font(unicode_font_family, "B", unicode_font_path)
+            self._font_family = unicode_font_family
+        else:
+            self._font_family = str(font_family)
+
         self.margin_left = float(margin_left)
         self.margin_right = float(margin_right)
         self.margin_top = float(margin_top)
         self.margin_bottom = float(margin_bottom)
+
+        coerced = _coerce_rgb(default_text_color)
+        self._default_text_color: tuple[int, int, int] = coerced if coerced is not None else (0, 0, 0)
 
         # Template (opcional) executado toda vez que uma página é criada.
         # Use isso para desenhar cabeçalho/rodapé/bordas/logo/marca d'água.
@@ -271,6 +464,20 @@ class ReportBuilder:
         self._page_template = page_template
 
         self._new_page()
+
+    @property
+    def font_family(self) -> str:
+        return self._font_family
+
+    def safe_text(self, text: str) -> str:
+        return _safe_text_unicode(text) if self._allow_unicode else _safe_text(text)
+
+    def set_default_text_color(self, color: tuple[int, int, int] | str) -> None:
+        coerced = _coerce_rgb(color)
+        if coerced is None:
+            raise ValueError("Cor inválida para set_default_text_color")
+        self._default_text_color = coerced
+        self.pdf.set_text_color(*self._default_text_color)
 
     def set_page_template(self, template: Callable[["ReportBuilder"], None] | None) -> None:
         """Define/atualiza o template para as próximas páginas.
@@ -286,6 +493,8 @@ class ReportBuilder:
         self.pdf.add_page()
         if self._page_template is not None:
             self._page_template(self)
+        # Garante que o conteúdo comece na cor padrão (o template pode ter alterado).
+        self.pdf.set_text_color(*self._default_text_color)
         self._cursor_x = self.margin_left
         self._cursor_y = self.margin_top
 
@@ -338,6 +547,8 @@ class ReportBuilder:
         x: float | None = None,
         y: float | None = None,
         w: float | None = None,
+        text_color: tuple[int, int, int] | str | None = None,
+        bold: bool | None = None,
         advance_cursor: bool = True,
     ) -> None:
         """Escreve um título.
@@ -360,8 +571,17 @@ class ReportBuilder:
             style = "B"
             line_h = 6
 
+        if bold is not None:
+            style = "B" if bold else ""
+
         draw_x = self.margin_left if x is None else x
         draw_w = self.content_w if w is None else w
+
+        coerced_color = _coerce_rgb(text_color) if text_color is not None else None
+        if coerced_color is not None:
+            self.pdf.set_text_color(*coerced_color)
+        else:
+            self.pdf.set_text_color(*self._default_text_color)
 
         if advance_cursor and y is not None:
             self._cursor_y = max(self._cursor_y, y)
@@ -377,10 +597,14 @@ class ReportBuilder:
                 draw_y = self.margin_top if y is None else y
 
         self.pdf.set_xy(draw_x, draw_y)
-        self.pdf.set_font("Helvetica", style, font_size)
-        self.pdf.multi_cell(draw_w, line_h, _safe_text(text))
+        self.pdf.set_font(self._font_family, style, font_size)
+        self.pdf.multi_cell(draw_w, line_h, self.safe_text(text))
         if advance_cursor:
             self._cursor_y = self.pdf.get_y() + 2
+
+        # Evita "vazar" cor para os próximos blocos.
+        if coerced_color is not None:
+            self.pdf.set_text_color(*self._default_text_color)
 
     def paragraph(
         self,
@@ -391,6 +615,8 @@ class ReportBuilder:
         w: float | None = None,
         font_size: int = 11,
         line_h: float = 6,
+        text_color: tuple[int, int, int] | str | None = None,
+        bold: bool = False,
         advance_cursor: bool = True,
     ) -> None:
         """Escreve um parágrafo com quebra de linha (wrap)."""
@@ -400,6 +626,12 @@ class ReportBuilder:
 
         draw_x = self.margin_left if x is None else x
         draw_w = self.content_w if w is None else w
+
+        coerced_color = _coerce_rgb(text_color) if text_color is not None else None
+        if coerced_color is not None:
+            self.pdf.set_text_color(*coerced_color)
+        else:
+            self.pdf.set_text_color(*self._default_text_color)
 
         if advance_cursor and y is not None:
             self._cursor_y = max(self._cursor_y, y)
@@ -415,10 +647,13 @@ class ReportBuilder:
                 draw_y = self.margin_top if y is None else y
 
         self.pdf.set_xy(draw_x, draw_y)
-        self.pdf.set_font("Helvetica", "", font_size)
-        self.pdf.multi_cell(draw_w, line_h, _safe_text(text))
+        self.pdf.set_font(self._font_family, "B" if bold else "", font_size)
+        self.pdf.multi_cell(draw_w, line_h, self.safe_text(text))
         if advance_cursor:
             self._cursor_y = self.pdf.get_y() + 2
+
+        if coerced_color is not None:
+            self.pdf.set_text_color(*self._default_text_color)
 
     def chart(
         self,
@@ -522,9 +757,12 @@ class ReportBuilder:
         header_text: tuple[int, int, int] = (255, 255, 255),
         body_fill: tuple[int, int, int] | None = None,
         body_text: tuple[int, int, int] = (0, 0, 0),
+        value_formatters: Mapping[str, Callable[[object], str]] | None = None,
+        value_text_colors: Mapping[str, Callable[[object], tuple[int, int, int] | str | None]] | None = None,
+        cell_text_color: Callable[[str, object], tuple[int, int, int] | str | None] | None = None,
         border: int = 1,
         align: str = "C",
-        font_family: str = "Helvetica",
+        font_family: str | None = None,
         font_size: int = 10,
         advance_cursor: bool = True,
     ) -> None:
@@ -541,6 +779,8 @@ class ReportBuilder:
         if title:
             self.heading(title, level=3)
 
+        font_family = self._font_family if font_family is None else str(font_family)
+
         draw_x = self.margin_left if x is None else x
         if advance_cursor and y is not None:
             self._cursor_y = max(self._cursor_y, y)
@@ -552,10 +792,100 @@ class ReportBuilder:
                 return page_bottom
             return min(page_bottom, y_start + h)
 
-        table_w = self.content_w if w is None else w
+        table_w = self.content_w if w is None else float(w)
+
+        def _format_cell(col: str, v: object) -> str:
+            fmt = value_formatters.get(col) if value_formatters is not None else None
+            if fmt is None:
+                return str(v)
+            try:
+                return fmt(v)
+            except Exception:
+                return str(v)
+
         if col_widths is None:
-            col_w = table_w / max(1, len(df.columns))
-            col_widths = [col_w] * len(df.columns)
+            # Auto-fit: mede header + conteúdo (até um limite) e normaliza para caber em table_w.
+            padding_mm = 1.6
+            min_col_w = 12.0
+            max_rows_scan = 200
+
+            raw: list[float] = []
+            cols = [str(c) for c in df.columns]
+
+            # Header (bold)
+            self.pdf.set_font(font_family, "B", font_size)
+            for col in cols:
+                raw.append(self.pdf.get_string_width(self.safe_text(col)) + (2 * padding_mm))
+
+            # Body (regular)
+            self.pdf.set_font(font_family, "", font_size)
+            scan_n = min(int(len(df)), max_rows_scan)
+            if scan_n > 0:
+                head_df = df.head(scan_n)
+                for idx, col in enumerate(cols):
+                    max_w = raw[idx]
+                    for v in head_df[col].tolist():
+                        s = _format_cell(col, v)
+                        max_w = max(max_w, self.pdf.get_string_width(self.safe_text(s)) + (2 * padding_mm))
+                    raw[idx] = max_w
+
+            # Aplica mínimo
+            raw = [max(min_col_w, wv) for wv in raw]
+
+            # Normaliza para caber em table_w.
+            total = sum(raw) if raw else 1.0
+            if total <= 0:
+                total = 1.0
+
+            widths = list(raw)
+            if total <= table_w:
+                # Sobra espaço: mantém fit e joga o restante na última coluna.
+                widths[-1] += (table_w - total)
+            else:
+                # Falta espaço: encolhe apenas o necessário, respeitando min_col_w.
+                overflow = total - table_w
+                shrinkables = [max(0.0, wv - min_col_w) for wv in widths]
+                shrink_total = sum(shrinkables)
+                if shrink_total <= 0:
+                    widths = [min_col_w] * len(widths)
+                elif overflow >= shrink_total:
+                    widths = [min_col_w] * len(widths)
+                else:
+                    for i in range(len(widths)):
+                        if shrinkables[i] <= 0:
+                            continue
+                        take = overflow * (shrinkables[i] / shrink_total)
+                        widths[i] = max(min_col_w, widths[i] - take)
+
+                    # Ajuste fino para somar exatamente table_w (compensa arredondamento)
+                    diff = sum(widths) - table_w
+                    if abs(diff) > 1e-6:
+                        # aplica na última coluna que ainda tem folga acima do mínimo
+                        for i in range(len(widths) - 1, -1, -1):
+                            if widths[i] > min_col_w or diff < 0:
+                                widths[i] -= diff
+                                if widths[i] < min_col_w:
+                                    widths[i] = min_col_w
+                                break
+
+            # Reforça mínimo após normalização (pode acontecer quando table_w é pequeno)
+            # Se estourar, mantém mínimo e reescala o resto.
+            below = [i for i, wv in enumerate(widths) if wv < min_col_w]
+            if below:
+                fixed = len(below) * min_col_w
+                remaining = table_w - fixed
+                if remaining <= 0:
+                    widths = [min_col_w] * len(widths)
+                else:
+                    free_idx = [i for i in range(len(widths)) if i not in below]
+                    free_raw_total = sum(raw[i] for i in free_idx) or 1.0
+                    for i in range(len(widths)):
+                        if i in below:
+                            widths[i] = min_col_w
+                        else:
+                            widths[i] = raw[i] * (remaining / free_raw_total)
+
+            col_widths = widths
         else:
             if len(col_widths) != len(df.columns):
                 raise ValueError("col_widths precisa ter o mesmo tamanho de df.columns")
@@ -568,25 +898,51 @@ class ReportBuilder:
             y_pos = self._cursor_y
             for value, cell_w in zip(df.columns, col_widths, strict=False):
                 self.pdf.set_xy(x_pos, y_pos)
-                self.pdf.cell(cell_w, row_h, txt=_safe_text(str(value)), border=border, ln=0, align=align, fill=True)
+                self.pdf.cell(cell_w, row_h, txt=self.safe_text(str(value)), border=border, ln=0, align=align, fill=True)
                 x_pos += cell_w
             self._cursor_y += row_h
 
-        def draw_row(values: Iterable[object]) -> None:
+        def draw_row(row_values: Iterable[object]) -> None:
             if body_fill is not None:
                 self.pdf.set_fill_color(*body_fill)
                 fill = True
             else:
                 fill = False
-            self.pdf.set_text_color(*body_text)
             self.pdf.set_font(font_family, "", font_size)
             x_pos = draw_x
             y_pos = self._cursor_y
-            for value, cell_w in zip(values, col_widths, strict=False):
+            for col_name, value, cell_w in zip(df.columns, row_values, col_widths, strict=False):
                 self.pdf.set_xy(x_pos, y_pos)
-                self.pdf.cell(cell_w, row_h, txt=_safe_text(str(value)), border=border, ln=0, align=align, fill=fill)
+
+                # Texto formatado por coluna (ex.: BRL)
+                txt: str
+                fmt = value_formatters.get(str(col_name)) if value_formatters is not None else None
+                if fmt is not None:
+                    try:
+                        txt = fmt(value)
+                    except Exception:
+                        txt = str(value)
+                else:
+                    txt = str(value)
+
+                # Cor por célula/coluna (ex.: negativo vermelho, positivo verde)
+                chosen = None
+                if cell_text_color is not None:
+                    chosen = cell_text_color(str(col_name), value)
+                elif value_text_colors is not None:
+                    fn = value_text_colors.get(str(col_name))
+                    if fn is not None:
+                        chosen = fn(value)
+
+                coerced = _coerce_rgb(chosen) if chosen is not None else None
+                self.pdf.set_text_color(*(coerced if coerced is not None else body_text))
+
+                self.pdf.cell(cell_w, row_h, txt=self.safe_text(txt), border=border, ln=0, align=align, fill=fill)
                 x_pos += cell_w
             self._cursor_y += row_h
+
+            # volta para cor padrão da tabela
+            self.pdf.set_text_color(*body_text)
 
         self._cursor_y = draw_y_start
 
@@ -653,6 +1009,8 @@ class ReportItem(TypedDict, total=False):
     level: int
     font_size: int
     line_h: float
+    text_color: tuple[int, int, int] | str
+    bold: bool
 
     # chart
     chart: alt.Chart
@@ -671,6 +1029,9 @@ class ReportItem(TypedDict, total=False):
     header_text: tuple[int, int, int] | str
     body_fill: tuple[int, int, int] | str
     body_text: tuple[int, int, int] | str
+    value_formatters: Mapping[str, Callable[[object], str]]
+    value_text_colors: Mapping[str, Callable[[object], tuple[int, int, int] | str | None]]
+    cell_text_color: Callable[[str, object], tuple[int, int, int] | str | None]
     border: int
     align: str
     font_family: str
@@ -713,6 +1074,8 @@ def render_items(report: ReportBuilder, items: Sequence[ReportItem]) -> None:
                 x=x,
                 y=y,
                 w=w,
+                text_color=item.get("text_color"),
+                bold=item.get("bold"),
                 advance_cursor=advance_cursor,
             )
         elif kind == "paragraph":
@@ -723,6 +1086,8 @@ def render_items(report: ReportBuilder, items: Sequence[ReportItem]) -> None:
                 w=w,
                 font_size=int(item.get("font_size", 11)),
                 line_h=float(item.get("line_h", 6)),
+                text_color=item.get("text_color"),
+                bold=bool(item.get("bold", False)),
                 advance_cursor=advance_cursor,
             )
         elif kind == "chart":
@@ -758,9 +1123,12 @@ def render_items(report: ReportBuilder, items: Sequence[ReportItem]) -> None:
                 header_text=header_text if header_text is not None else (255, 255, 255),
                 body_fill=body_fill,
                 body_text=body_text if body_text is not None else (0, 0, 0),
+                value_formatters=item.get("value_formatters"),
+                value_text_colors=item.get("value_text_colors"),
+                cell_text_color=item.get("cell_text_color"),
                 border=int(item.get("border", 1)),
                 align=str(item.get("align", "C")),
-                font_family=str(item.get("font_family", "Helvetica")),
+                font_family=(str(item["font_family"]) if "font_family" in item else None),
                 font_size=int(item.get("table_font_size", 10)),
                 advance_cursor=advance_cursor,
             )

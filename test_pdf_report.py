@@ -24,7 +24,27 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 
-from pdf_report import ReportBuilder, make_top_bottom_bar_template, render_items
+from pdf_report import (
+    ReportBuilder,
+    format_change,
+    format_brl,
+    make_top_bottom_bar_template,
+    render_items,
+    sign_text_color,
+)
+
+
+def _find_unicode_font_path() -> str | None:
+    # Windows: tenta fontes comuns que suportam ▲▼◆
+    candidates = [
+        Path("C:/Windows/Fonts/seguisym.ttf"),
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/arial.ttf"),
+    ]
+    for p in candidates:
+        if p.exists():
+            return str(p)
+    return None
 
 
 def main() -> None:
@@ -39,6 +59,17 @@ def main() -> None:
         }
     )
     df["lucro"] = df["receita"] - df["custo"]
+
+    # Exemplo financeiro (cores por sinal + BRL/% + símbolos ▲▼◆)
+    df_fin = pd.DataFrame(
+        {
+            "ativo": ["PETR4", "VALE3", "ITUB4", "BBDC4"],
+            "pnl": [1200.50, -350.20, 0.0, 85.75],
+            "var_pct": [1.85, -0.92, 0.0, 0.21],
+        }
+    )
+
+    unicode_font = _find_unicode_font_path()
 
     # DataFrame maior para forçar múltiplas páginas na tabela
     df_big = pd.concat([df.assign(idx=i) for i in range(1, 41)], ignore_index=True)
@@ -65,7 +96,9 @@ def main() -> None:
     )
 
     report = ReportBuilder(
-        page_template=make_top_bottom_bar_template(bar_hex="#800000", bar_h=3)
+        page_template=make_top_bottom_bar_template(bar_hex="#800000", bar_h=3),
+        unicode_font_path=unicode_font,
+        unicode_font_family="UI",
     )
 
     # A partir daqui é só “layout”: os objetos já existem.
@@ -83,6 +116,15 @@ def main() -> None:
             "font_size": 11,
             "line_h": 6,
         },
+
+        # Exemplo: cor no texto
+        {"kind": "heading", "text": "Exemplo: cores e negrito em textos", "level": 2, "text_color": "#0D47A1"},
+        {
+            "kind": "paragraph",
+            "text": "Negativo = vermelho, positivo = verde, neutro = amarelo (útil para P&L/variações).",
+            "text_color": "#37474F",
+        },
+        {"kind": "paragraph", "text": "Este trecho está em negrito.", "bold": True},
         {"kind": "heading", "text": "1) Dois gráficos lado a lado (absoluto)", "level": 2},
         # Dois gráficos lado a lado (posicionamento absoluto)
         {
@@ -137,6 +179,25 @@ def main() -> None:
             "header_fill": "#800000",
             "header_text": "#FFFFFF",
         },
+
+        # Exemplo: tabela financeira com formatação BRL + cor por sinal
+        {"kind": "heading", "text": "4) Tabela financeira (BRL/% com ▲▼◆ + cores)", "level": 2},
+        {
+            "kind": "table",
+            "df": df_fin,
+            "w": content_w,
+            "row_h": 7,
+            "header_fill": "#263238",
+            "header_text": "#FFFFFF",
+            "value_formatters": {
+                "pnl": lambda v: format_change(v, kind="brl", symbol=True, symbol_position="prefix"),
+                "var_pct": lambda v: format_change(v, kind="pct", symbol=True, symbol_position="prefix"),
+            },
+            "value_text_colors": {
+                "pnl": lambda v: sign_text_color(v),
+                "var_pct": lambda v: sign_text_color(v),
+            },
+        },
         # Parágrafo absoluto (não mexe no fluxo) como “selo”
         {
             "kind": "paragraph",
@@ -147,6 +208,7 @@ def main() -> None:
             "font_size": 9,
             "line_h": 4.5,
             "advance_cursor": False,
+            "text_color": "#616161",
         },
 
         # -------- Página 2 (quebra manual) --------
