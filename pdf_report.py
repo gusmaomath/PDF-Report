@@ -26,6 +26,11 @@ def make_simple_page_template(
     footer_right: str | None = None,
     draw_border: bool = False,
     show_page_number: bool = True,
+    page_margin: float | None = None,
+    min_margin_left: float = 12,
+    min_margin_right: float = 12,
+    min_margin_top: float = 22,
+    min_margin_bottom: float = 18,
 ) -> Callable[["ReportBuilder"], None]:
     """Cria um template simples de página.
 
@@ -37,36 +42,78 @@ def make_simple_page_template(
     def _template(report: "ReportBuilder") -> None:
         pdf = report.pdf
 
+        # Opcionalmente, permite que o template imponha/garanta margens.
+        # Isso é útil para evitar conteúdo muito próximo às bordas e para
+        # reservar espaço para header/rodapé.
+        if page_margin is not None:
+            m = float(page_margin)
+            report.margin_left = max(report.margin_left, m)
+            report.margin_right = max(report.margin_right, m)
+            report.margin_top = max(report.margin_top, m)
+            report.margin_bottom = max(report.margin_bottom, m)
+
+        # Garante margens mínimas (evita conteúdo colado na borda).
+        report.margin_left = max(report.margin_left, float(min_margin_left))
+        report.margin_right = max(report.margin_right, float(min_margin_right))
+
+        # E garante espaço mínimo para header/rodapé.
+        report.margin_top = max(report.margin_top, float(min_margin_top))
+        report.margin_bottom = max(report.margin_bottom, float(min_margin_bottom))
+
+        x_left = report.margin_left
+        x_right = report.page_w - report.margin_right
+
+        # Posiciona header/linhas em função do topo útil (margin_top).
+        # Ex.: com margin_top=22 => texto em y=14, linha em y=18.
+        header_text_y = report.margin_top - 8
+        header_line_y = report.margin_top - 4
+
+        # Rodapé dentro da margem inferior.
+        footer_text_y = report.page_h - report.margin_bottom + 6
+        footer_line_y = report.page_h - report.margin_bottom + 2
+
+        def text_right(xr: float, y: float, text: str) -> None:
+            safe = _safe_text(text)
+            w = pdf.get_string_width(safe)
+            pdf.text(xr - w, y, safe)
+
         pdf.set_text_color(60, 60, 60)
 
         if draw_border:
             pdf.set_draw_color(200, 200, 200)
-            pdf.rect(8, 8, report.page_w - 16, report.page_h - 16)
+            inset = min(report.margin_left, report.margin_right, report.margin_top, report.margin_bottom)
+            pdf.rect(inset, inset, report.page_w - (2 * inset), report.page_h - (2 * inset))
 
-        # Header
+        # Header (esquerda)
         pdf.set_font("Helvetica", "B", 11)
         if header_left:
-            pdf.text(report.margin_left, 14, _safe_text(header_left))
-        if header_right:
-            # aproximação simples para alinhar à direita
-            pdf.text(report.page_w - report.margin_right - 40, 14, _safe_text(header_right))
+            pdf.text(x_left, header_text_y, _safe_text(header_left))
 
-        if show_page_number:
+        # Header (direita): página e texto (sem offsets fixos)
+        page_no_text = f"Pág. {pdf.page_no()}" if show_page_number else None
+        if page_no_text:
             pdf.set_font("Helvetica", "", 9)
-            pdf.text(report.page_w - report.margin_right - 25, 14, f"Pág. {pdf.page_no()}")
+            page_no_w = pdf.get_string_width(page_no_text)
+            text_right(x_right, header_text_y, page_no_text)
+        else:
+            page_no_w = 0.0
+
+        if header_right:
+            pdf.set_font("Helvetica", "B", 11)
+            gap = 6.0 if page_no_w > 0 else 0.0
+            text_right(x_right - page_no_w - gap, header_text_y, header_right)
 
         pdf.set_draw_color(220, 220, 220)
-        pdf.line(report.margin_left, 18, report.page_w - report.margin_right, 18)
+        pdf.line(x_left, header_line_y, x_right, header_line_y)
 
         # Footer
-        footer_y = report.page_h - report.margin_bottom + 6
         pdf.set_draw_color(220, 220, 220)
-        pdf.line(report.margin_left, footer_y - 4, report.page_w - report.margin_right, footer_y - 4)
+        pdf.line(x_left, footer_line_y, x_right, footer_line_y)
         pdf.set_font("Helvetica", "", 9)
         if footer_left:
-            pdf.text(report.margin_left, footer_y, _safe_text(footer_left))
+            pdf.text(x_left, footer_text_y, _safe_text(footer_left))
         if footer_right:
-            pdf.text(report.page_w - report.margin_right - 40, footer_y, _safe_text(footer_right))
+            text_right(x_right, footer_text_y, footer_right)
 
     return _template
 

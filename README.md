@@ -401,11 +401,22 @@ A4 (retrato):
 - Largura: **210 mm**
 - Altura: **297 mm**
 
-Com as margens padrão (12 mm):
+Área útil (considerando margens):
+- X útil: de **`margin_left`** até **`page_w - margin_right`**
+- Y útil: de **`margin_top`** até **`page_h - margin_bottom`**
+- Largura útil: **`page_w - margin_left - margin_right`** (`report.content_w`)
+- Altura útil: **`page_h - margin_top - margin_bottom`**
+
+Exemplo com margens de 12 mm (padrão do `ReportBuilder`):
 - X útil: de **12** até **198**
 - Y útil: de **12** até **285**
 - Largura útil: **186 mm** (`report.content_w`)
 - Altura útil: **273 mm**
+
+Observação (template):
+- O `make_simple_page_template(...)` garante margens mínimas por padrão
+  (esquerda/direita **>= 12 mm**, topo **>= 22 mm**, rodapé **>= 18 mm**) e pode impor uma margem uniforme
+  com `page_margin=...`.
 
 Você pode configurar margens:
 
